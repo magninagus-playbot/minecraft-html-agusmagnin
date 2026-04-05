@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gemini Craft - Engine V3.0</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #87CEEB; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; user-select: none; }
+        #crosshair {
+            position: absolute; top: 50%; left: 50%;
+            width: 16px; height: 16px; transform: translate(-50%, -50%);
+            pointer-events: none; z-index: 10;
+        }
+        #crosshair::before, #crosshair::after { content: ''; position: absolute; background: white; border: 1px solid black; }
+        #crosshair::before { width: 100%; height: 2px; top: 7px; left: 0; }
+        #crosshair::after { height: 100%; width: 2px; left: 7px; top: 0; }
+
+        #ui {
+            position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%);
+            display: flex; gap: 5px; background: rgba(0,0,0,0.7); padding: 10px;
+            border: 4px solid #333; border-radius: 4px;
+        }
+        .slot {
+            width: 50px; height: 50px; border: 3px solid #555;
+            color: white; display: flex; align-items: center; justify-content: center;
+            font-size: 10px; font-weight: bold; text-align: center; background: #222;
+        }
+        .selected { border-color: #fff; box-shadow: 0 0 10px white; background: #444; }
+
+        #overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.5); display: flex; align-items: center;
+            justify-content: center; color: white; z-index: 100; cursor: pointer;
+        }
+        #hud {
+            position: absolute; top: 20px; left: 20px; color: white;
+            text-shadow: 2px 2px black; font-size: 14px; pointer-events: none;
+        }
+        .label { color: #aaa; font-size: 10px; }
+    </style>
+</head>
+<body>
+
+    <div id="overlay"><h1>HACE CLICK PARA JUGAR</h1></div>
+    <div id="crosshair"></div>
+    <div id="hud">
+        <b>BLOCKS:</b> <span id="current-block">PASTO</span><br>
+        <b>FPS:</b> <span id="fps">60</span><br>
+        <span class="label">WASD: MOVER | SPACE: SALTAR | F: VUELO | 1-8: ITEMS</span>
+    </div>
+    <div id="ui">
+        <div id="s1" class="slot selected">PASTO</div>
+        <div id="s2" class="slot">PIEDRA</div>
+        <div id="s3" class="slot">MADERA</div>
+        <div id="s4" class="slot">HOJAS</div>
+        <div id="s5" class="slot">VIDRIO</div>
+        <div id="s6" class="slot">ARENA</div>
+        <div id="s7" class="slot">AGUA</div>
+        <div id="s8" class="slot">LADRILLO</div>
+    </div>
+
+    <script type="importmap">
+        { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB);
+        scene.fog = new THREE.FogExp2(0x87CEEB, 0.02);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: false });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        document.body.appendChild(renderer.domElement);
+
+        const light = new THREE.AmbientLight(0xffffff, 0.8); scene.add(light);
+        const sun = new THREE.DirectionalLight(0xffffff, 0.6);
+        sun.position.set(50, 100, 50);
+        scene.add(sun);
+
+        function createTexture(color, noiseIntensity = 0.15) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 32; canvas.height = 32;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = color;
+            ctx.fillRect(0, 0, 32, 32);
+            for(let i = 0; i < 200; i++) {
+                ctx.fillStyle = `rgba(0,0,0,${Math.random() * noiseIntensity})`;
+                ctx.fillRect(Math.random()*32, Math.random()*32, 2, 2);
+            }
+            ctx.strokeStyle = 'rgba(0,0,0,0.1)';
+            ctx.strokeRect(0, 0, 32, 32);
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.magFilter = THREE.NearestFilter;
+            return tex;
+        }
+
+        const blockMaterials = {
+            1: [createTexture('#5d4037'), createTexture('#5d4037'), createTexture('#4caf50'), createTexture('#5d4037'), createTexture('#5d4037'), createTexture('#5d4037')].map(t => new THREE.MeshLambertMaterial({map:t})),
+            2: new THREE.MeshLambertMaterial({ map: createTexture('#757575') }),
+            3: new THREE.MeshLambertMaterial({ map: createTexture('#4e342e') }),
+            4: new THREE.MeshLambertMaterial({ map: createTexture('#2e7d32', 0.4), transparent: true, opacity: 0.9 }),
+            5: new THREE.MeshLambertMaterial({ map: createTexture('#ffffff', 0.05), transparent: true, opacity: 0.4 }),
+            6: new THREE.MeshLambertMaterial({ map: createTexture('#fff59d') }),
+            7: new THREE.MeshLambertMaterial({ map: createTexture('#0288d1', 0.05), transparent: true, opacity: 0.6 }),
+            8: new THREE.MeshLambertMaterial({ map: createTexture('#b71c1c') }),
+            bedrock: new THREE.MeshLambertMaterial({ map: createTexture('#212121', 0.5) })
+        };
+
+        const world = new THREE.Group();
+        scene.add(world);
+        const geometry = new THREE.BoxGeometry(1, 1, 1);
+        const solids = [];
+        const waterBlocks = [];
+
+        function addBlock(x, y, z, type, irrompible = false) {
+            const mat = blockMaterials[type] || blockMaterials.bedrock;
+            const mesh = new THREE.Mesh(geometry, mat);
+            mesh.position.set(x, y, z);
+
+            // ?? AGUA MEJORADA (NO DESAPARECE)
+            if (type === 7) {
+                mesh.scale.y = 0.6;
+                mesh.position.y -= 0.2;
+            }
+
+            mesh.userData = { type, irrompible };
+            world.add(mesh);
+
+            if (type !== 7) solids.push(mesh);
+            if (type === 7) waterBlocks.push(mesh);
+
+            return mesh;
+        }
+
+        const worldSize = 30;
+        const blockNames = ["PASTO", "PIEDRA", "MADERA", "HOJAS", "VIDRIO", "ARENA", "AGUA", "LADRILLO"];
+        
+        for(let x = -worldSize; x <= worldSize; x++) {
+            for(let z = -worldSize; z <= worldSize; z++) {
+                addBlock(x, -1, z, 'bedrock', true);
+
+                let height = Math.floor(Math.sin(x/6) * Math.cos(z/6) * 5) + 2;
+                
+                if (height < 0) {
+                    addBlock(x, 0, z, 7);
+                } else {
+                    for(let y = 0; y <= height; y++) {
+                        let t = y === height ? 1 : (y < height - 2 ? 2 : 6);
+                        addBlock(x, y, z, t);
+                    }
+
+                    if (Math.random() > 0.992) {
+                        for(let h=1; h<5; h++) addBlock(x, height+h, z, 3);
+                        for(let lx=-1; lx<=1; lx++) 
+                            for(let lz=-1; lz<=1; lz++) 
+                                for(let ly=4; ly<6; ly++) addBlock(x+lx, height+ly, z+lz, 4);
+                    }
+                }
+            }
+        }
+
+        let keys = {};
+        let selectedBlock = 1;
+        let isFlying = false;
+        let velocityY = 0;
+        const playerRadius = 0.35;
+
+        camera.position.set(0, 20, 0);
+        camera.rotation.order = 'YXZ';
+
+        const overlay = document.getElementById('overlay');
+
+        overlay.addEventListener('click', () => {
+            document.body.requestPointerLock();
+        });
+
+        document.addEventListener('pointerlockchange', () => {
+            if (document.pointerLockElement === document.body) {
+                overlay.style.display = 'none';
+            } else {
+                overlay.style.display = 'flex';
+            }
+        });
+
+        document.addEventListener('keydown', (e) => {
+            keys[e.code] = true;
+            if(e.code === 'KeyF') isFlying = !isFlying;
+            if(e.key >= 1 && e.key <= 8) {
+                selectedBlock = parseInt(e.key);
+                document.getElementById('current-block').innerText = blockNames[selectedBlock-1];
+                document.querySelectorAll('.slot').forEach((s, i) => {
+                    s.classList.toggle('selected', (i+1) === selectedBlock);
+                });
+            }
+        });
+
+        document.addEventListener('keyup', (e) => keys[e.code] = false);
+
+        document.addEventListener('mousemove', (e) => {
+            if (document.pointerLockElement) {
+                camera.rotation.y -= e.movementX * 0.002;
+                camera.rotation.x = Math.max(-1.5, Math.min(1.5, camera.rotation.x - e.movementY * 0.002));
+            }
+        });
+
+        const raycaster = new THREE.Raycaster();
+        window.onmousedown = (e) => {
+            if (!document.pointerLockElement) return;
+            raycaster.setFromCamera(new THREE.Vector2(), camera);
+            const intersects = raycaster.intersectObjects(world.children);
+            if (intersects.length > 0) {
+                const intersect = intersects[0];
+                if (e.button === 0) {
+                    if (!intersect.object.userData.irrompible) {
+                        solids.splice(solids.indexOf(intersect.object), 1);
+                        world.remove(intersect.object);
+                    }
+                } else if (e.button === 2) {
+                    const pos = intersect.object.position.clone().add(intersect.face.normal);
+                    addBlock(pos.x, pos.y, pos.z, selectedBlock);
+                }
+            }
+        };
+
+        function checkCollision(pos) {
+            for (let s of solids) {
+                const dx = Math.abs(pos.x - s.position.x);
+                const dz = Math.abs(pos.z - s.position.z);
+                const dy = pos.y - s.position.y;
+                if (dx < 0.5 + playerRadius && dz < 0.5 + playerRadius) {
+                    if (dy > -0.5 && dy < 1.7) return s;
+                }
+            }
+            return null;
+        }
+
+        let lastTime = performance.now();
+        function animate() {
+            requestAnimationFrame(animate);
+            const now = performance.now();
+            const delta = (now - lastTime) / 1000;
+            lastTime = now;
+            document.getElementById('fps').innerText = Math.round(1/delta);
+
+            // ?? AGUA PRO (NO DESAPARECE)
+            const time = now * 0.002;
+            for (let w of waterBlocks) {
+                const wave = Math.sin(time + w.position.x * 0.4 + w.position.z * 0.4);
+                w.scale.y = 0.55 + wave * 0.05;
+                w.material.opacity = 0.5 + wave * 0.1;
+                w.material.color.setRGB(0.02, 0.45 + wave * 0.1, 0.75 + wave * 0.1);
+            }
+
+            if (document.pointerLockElement) {
+                let inWater = false;
+                for(let b of world.children) {
+                    if(b.userData.type === 7 && camera.position.distanceTo(b.position) < 0.8) inWater = true;
+                }
+
+                const speed = isFlying ? 0.35 : (inWater ? 0.08 : 0.14);
+                const move = new THREE.Vector3();
+                if(keys['KeyW']) move.z -= 1; if(keys['KeyS']) move.z += 1;
+                if(keys['KeyA']) move.x -= 1; if(keys['KeyD']) move.x += 1;
+                move.normalize().applyAxisAngle(new THREE.Vector3(0,1,0), camera.rotation.y);
+
+                camera.position.x += move.x * speed;
+                let colX = checkCollision(camera.position);
+                if(colX) camera.position.x -= move.x * speed;
+
+                camera.position.z += move.z * speed;
+                let colZ = checkCollision(camera.position);
+                if(colZ) camera.position.z -= move.z * speed;
+
+                if (isFlying || inWater) {
+                    velocityY = 0;
+                    if(keys['Space']) camera.position.y += speed;
+                    if(keys['ShiftLeft']) camera.position.y -= speed;
+                } else {
+                    velocityY -= 0.01;
+                    camera.position.y += velocityY;
+                    let ground = checkCollision(camera.position);
+                    if (ground && camera.position.y > ground.position.y) {
+                        camera.position.y -= velocityY;
+                        velocityY = 0;
+                        if (keys['Space']) velocityY = 0.2;
+                    }
+                }
+
+                if (camera.position.y < -5) camera.position.set(0, 15, 0);
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        animate();
+        window.oncontextmenu = (e) => e.preventDefault();
+        window.onresize = () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        };
+    </script>
+</body>
+</html>
